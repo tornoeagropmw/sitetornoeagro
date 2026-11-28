@@ -525,56 +525,117 @@ document.addEventListener("visibilitychange", () => {
   renderCatalog();
 })();
 
-/* Google Tag Manager / Google Ads: carregamento condicionado ao aceite. */
+/* Google Tag Manager / Google Ads: só carregam depois do aceite de cookies. */
 (() => {
   const storageKey = "tornoeagro-cookie-choice";
+  const GTM_ID = "GTM-MTZ83QD4";
+  const ADS_ID = "AW-18560729641";
+
+  const readChoice = () => {
+    try { return localStorage.getItem(storageKey); }
+    catch (_) { return null; }
+  };
+  /* Sem escolha salva = sem consentimento. Recusar sempre vence. */
   const hasConsent = () => {
+    if (window.__tornoSessionConsent === false) return false;
     if (window.__tornoSessionConsent === true) return true;
-    try { return localStorage.getItem(storageKey) === "accept"; }
-    catch (_) { return false; }
+    return readChoice() === "accept";
   };
   window.hasGoogleTagConsent = hasConsent;
+
+  /* Apaga cookies do Google (GTM / Ads / Analytics) deixados por uma visita anterior. */
+  window.clearGoogleCookies = () => {
+    const pattern = /^(_ga|_gid|_gat|_gcl_|_gac_|__gads|__gpi|FPLC|_dc_gtm_)/;
+    const parts = location.hostname.split(".");
+    const domains = [""];
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const host = parts.slice(i).join(".");
+      domains.push(host, `.${host}`);
+    }
+    document.cookie.split(";").forEach((item) => {
+      const name = item.split("=")[0].trim();
+      if (!pattern.test(name)) return;
+      domains.forEach((domain) => {
+        document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/;${domain ? ` domain=${domain};` : ""}`;
+      });
+    });
+  };
+
   window.loadGoogleTagsAfterConsent = () => {
     if (!hasConsent() || window.__tornoGoogleTagsLoaded) return;
     window.__tornoGoogleTagsLoaded = true;
+    window[`ga-disable-${ADS_ID}`] = false;
     window.dataLayer = window.dataLayer || [];
     window.gtag = function () { window.dataLayer.push(arguments); };
     window.gtag("js", new Date());
+    window.gtag("config", ADS_ID); /* Google Ads: habilita as conversões abaixo. */
+
+    /* Google Tag Manager */
     window.dataLayer.push({ "gtm.start": new Date().getTime(), event: "gtm.js" });
-    const script = document.createElement("script");
-    script.async = true;
-    script.src = "https://www.googletagmanager.com/gtm.js?id=GTM-MTZ83QD4";
-    document.head.appendChild(script);
+    const gtm = document.createElement("script");
+    gtm.async = true;
+    gtm.src = `https://www.googletagmanager.com/gtm.js?id=${GTM_ID}`;
+    document.head.appendChild(gtm);
+
+    /* Biblioteca gtag.js do Google Ads (necessária para enviar as conversões). */
+    const gtag = document.createElement("script");
+    gtag.async = true;
+    gtag.src = `https://www.googletagmanager.com/gtag/js?id=${ADS_ID}`;
+    document.head.appendChild(gtag);
   };
+
+  /* Se a pessoa já recusou antes, garante que nada do Google fique no navegador. */
+  if (readChoice() === "reject") {
+    window[`ga-disable-${ADS_ID}`] = true;
+    window.clearGoogleCookies();
+  }
   if (hasConsent()) window.loadGoogleTagsAfterConsent();
 
-  const ADS_ID = "AW-18560729641";
+  /* Conversões do Google Ads. Cada tipo dispara uma vez por clique. */
   const CONVERSIONS = {
     whatsapp: { sendTo: `${ADS_ID}/LsMHCNfC8rUdEKmEuZJF`, event: "whatsapp_click" },
     maps: { sendTo: `${ADS_ID}/2vmeCKvV8rUdEKmEuZJF`, event: "maps_click" },
   };
+  const lastFired = {};
+
+  function detectType(link) {
+    const marked = link.dataset.track;
+    if (marked && CONVERSIONS[marked]) return marked;
+    const href = link.href || "";
+    if (/^https?:\/\/(?:api\.whatsapp\.com|wa\.me)\//i.test(href)) return "whatsapp";
+    if (/maps\.app\.goo\.gl|^https?:\/\/(?:www\.)?google\.[a-z.]+\/maps/i.test(href)) return "maps";
+    return null;
+  }
+
   function trackConversion(type, link) {
     if (!hasConsent()) return;
     const conversion = CONVERSIONS[type];
     if (!conversion) return;
+    const key = `${type}|${link.href}`;
+    const now = Date.now();
+    if (lastFired[key] && now - lastFired[key] < 1000) return; /* evita disparo duplo (duplo clique) */
+    lastFired[key] = now;
     try {
+      window.loadGoogleTagsAfterConsent?.(); /* garante que as tags existem, mesmo se o aceite foi só nesta sessão */
       window.dataLayer = window.dataLayer || [];
-      window.dataLayer.push({
+      const payload = {
         event: conversion.event,
         link_url: link.href,
         link_text: (link.textContent || "").trim().replace(/\s+/g, " ").slice(0, 80),
-      });
+      };
+      if (link.dataset.unit) payload.unit = link.dataset.unit;
+      window.dataLayer.push(payload); /* gatilho para o GTM */
       if (typeof window.gtag === "function") {
-        window.gtag("event", "conversion", { send_to: conversion.sendTo });
+        window.gtag("event", "conversion", { send_to: conversion.sendTo }); /* conversão direta no Google Ads */
       }
     } catch (_) { /* O rastreamento nunca deve impedir a navegação. */ }
   }
+
   document.addEventListener("click", (event) => {
     const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
     if (!link || link.hasAttribute("data-no-conversion")) return;
-    const href = link.href || "";
-    if (/(?:^|\/\/)(?:api\.whatsapp\.com|wa\.me)\//i.test(href)) trackConversion("whatsapp", link);
-    else if (/maps\.app\.goo\.gl|google\.[a-z.]+\/maps/i.test(href)) trackConversion("maps", link);
+    const type = detectType(link);
+    if (type) trackConversion(type, link);
   }, true);
 })();
 
@@ -606,7 +667,13 @@ document.addEventListener("visibilitychange", () => {
       window.__tornoSessionConsent = choice === "accept";
       try { localStorage.setItem(storageKey, choice); } catch (_) {}
       notice.hidden = true;
-      if (choice === "accept") window.loadGoogleTagsAfterConsent?.();
+      if (choice === "accept") {
+        window.loadGoogleTagsAfterConsent?.();
+      } else {
+        /* Recusou: nada do Google carrega agora nem nas próximas visitas. */
+        window["ga-disable-AW-18560729641"] = true;
+        window.clearGoogleCookies?.();
+      }
     });
   });
 })();
