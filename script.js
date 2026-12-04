@@ -525,21 +525,28 @@ document.addEventListener("visibilitychange", () => {
   renderCatalog();
 })();
 
-/* Google Tag Manager / Google Ads: só carregam depois do aceite de cookies. */
+/* Google Ads (gtag.js) + Google Tag Manager: carregam por padrão e só ficam desligados se a pessoa RECUSAR.
+   - As conversões de WhatsApp e Maps são enviadas direto pelo gtag.js e NÃO dependem de tags no painel do GTM.
+   - O gtag.js usa uma camada própria ("adsLayer"), separada da "dataLayer" do GTM. Assim os dois nunca
+     processam os mesmos comandos e a conversão não é contada em dobro.
+   - Para testar: abra o site com ?debug_track=1 no endereço e veja o Console do navegador. */
 (() => {
   const storageKey = "tornoeagro-cookie-choice";
   const GTM_ID = "GTM-MTZ83QD4";
   const ADS_ID = "AW-18560729641";
+  const ADS_LAYER = "adsLayer";
+  const DEBUG = /(?:^|[?&])debug_track=1(?:&|$)/.test(location.search);
+  const log = (...args) => { if (DEBUG) console.log("[tracking]", ...args); };
 
   const readChoice = () => {
     try { return localStorage.getItem(storageKey); }
     catch (_) { return null; }
   };
-  /* Sem escolha salva = sem consentimento. Recusar sempre vence. */
+  /* Ativo por padrão (inclusive sem escolha salva). Só desliga se a pessoa recusou. Recusar sempre vence. */
   const hasConsent = () => {
     if (window.__tornoSessionConsent === false) return false;
     if (window.__tornoSessionConsent === true) return true;
-    return readChoice() === "accept";
+    return readChoice() !== "reject";
   };
   window.hasGoogleTagConsent = hasConsent;
 
@@ -565,23 +572,25 @@ document.addEventListener("visibilitychange", () => {
     if (!hasConsent() || window.__tornoGoogleTagsLoaded) return;
     window.__tornoGoogleTagsLoaded = true;
     window[`ga-disable-${ADS_ID}`] = false;
-    window.dataLayer = window.dataLayer || [];
-    window.gtag = function () { window.dataLayer.push(arguments); };
+
+    /* 1) Google Ads (gtag.js) em camada própria. */
+    window[ADS_LAYER] = window[ADS_LAYER] || [];
+    window.gtag = function () { window[ADS_LAYER].push(arguments); };
     window.gtag("js", new Date());
-    window.gtag("config", ADS_ID); /* Google Ads: habilita as conversões abaixo. */
+    window.gtag("config", ADS_ID);
+    const gtagScript = document.createElement("script");
+    gtagScript.async = true;
+    gtagScript.src = `https://www.googletagmanager.com/gtag/js?id=${ADS_ID}&l=${ADS_LAYER}`;
+    document.head.appendChild(gtagScript);
 
-    /* Google Tag Manager */
+    /* 2) Google Tag Manager (camada padrão "dataLayer"). */
+    window.dataLayer = window.dataLayer || [];
     window.dataLayer.push({ "gtm.start": new Date().getTime(), event: "gtm.js" });
-    const gtm = document.createElement("script");
-    gtm.async = true;
-    gtm.src = `https://www.googletagmanager.com/gtm.js?id=${GTM_ID}`;
-    document.head.appendChild(gtm);
-
-    /* Biblioteca gtag.js do Google Ads (necessária para enviar as conversões). */
-    const gtag = document.createElement("script");
-    gtag.async = true;
-    gtag.src = `https://www.googletagmanager.com/gtag/js?id=${ADS_ID}`;
-    document.head.appendChild(gtag);
+    const gtmScript = document.createElement("script");
+    gtmScript.async = true;
+    gtmScript.src = `https://www.googletagmanager.com/gtm.js?id=${GTM_ID}`;
+    document.head.appendChild(gtmScript);
+    log("tags carregadas", { ADS_ID, GTM_ID });
   };
 
   /* Se a pessoa já recusou antes, garante que nada do Google fique no navegador. */
@@ -591,52 +600,76 @@ document.addEventListener("visibilitychange", () => {
   }
   if (hasConsent()) window.loadGoogleTagsAfterConsent();
 
+  /* Se a pessoa recusar em outra aba (ex.: página de cookies), desliga aqui também. */
+  window.addEventListener("storage", (event) => {
+    if (event.key !== storageKey) return;
+    if (event.newValue === "reject") {
+      window.__tornoSessionConsent = false;
+      window[`ga-disable-${ADS_ID}`] = true;
+      window.clearGoogleCookies();
+    } else {
+      window.__tornoSessionConsent = undefined;
+      window[`ga-disable-${ADS_ID}`] = false;
+      window.loadGoogleTagsAfterConsent?.();
+    }
+  });
+
   /* Conversões do Google Ads. Cada tipo dispara uma vez por clique. */
   const CONVERSIONS = {
     whatsapp: { sendTo: `${ADS_ID}/LsMHCNfC8rUdEKmEuZJF`, event: "whatsapp_click" },
     maps: { sendTo: `${ADS_ID}/2vmeCKvV8rUdEKmEuZJF`, event: "maps_click" },
   };
+  const WHATSAPP_URL = /^(?:https?:\/\/(?:api\.whatsapp\.com|wa\.me|web\.whatsapp\.com|chat\.whatsapp\.com)\/|whatsapp:\/\/)/i;
+  const MAPS_URL = /maps\.app\.goo\.gl|goo\.gl\/maps|^https?:\/\/(?:www\.|maps\.)?google\.[a-z.]+\/maps/i;
   const lastFired = {};
 
   function detectType(link) {
     const marked = link.dataset.track;
     if (marked && CONVERSIONS[marked]) return marked;
     const href = link.href || "";
-    if (/^https?:\/\/(?:api\.whatsapp\.com|wa\.me)\//i.test(href)) return "whatsapp";
-    if (/maps\.app\.goo\.gl|^https?:\/\/(?:www\.)?google\.[a-z.]+\/maps/i.test(href)) return "maps";
+    if (WHATSAPP_URL.test(href)) return "whatsapp"; /* pega qualquer botão de WhatsApp, mesmo sem data-track */
+    if (MAPS_URL.test(href)) return "maps";
     return null;
   }
 
   function trackConversion(type, link) {
-    if (!hasConsent()) return;
     const conversion = CONVERSIONS[type];
     if (!conversion) return;
+    if (!hasConsent()) { log("ignorado: cookies recusados", type); return; }
     const key = `${type}|${link.href}`;
     const now = Date.now();
     if (lastFired[key] && now - lastFired[key] < 1000) return; /* evita disparo duplo (duplo clique) */
     lastFired[key] = now;
     try {
       window.loadGoogleTagsAfterConsent?.(); /* garante que as tags existem, mesmo se o aceite foi só nesta sessão */
-      window.dataLayer = window.dataLayer || [];
       const payload = {
         event: conversion.event,
         link_url: link.href,
         link_text: (link.textContent || "").trim().replace(/\s+/g, " ").slice(0, 80),
       };
       if (link.dataset.unit) payload.unit = link.dataset.unit;
-      window.dataLayer.push(payload); /* gatilho para o GTM */
+
+      /* a) Conversão direta no Google Ads (camada "adsLayer"). */
       if (typeof window.gtag === "function") {
-        window.gtag("event", "conversion", { send_to: conversion.sendTo }); /* conversão direta no Google Ads */
+        window.gtag("event", "conversion", { send_to: conversion.sendTo });
       }
-    } catch (_) { /* O rastreamento nunca deve impedir a navegação. */ }
+      /* b) Evento para o GTM (camada "dataLayer"), útil para outras tags, como o GA4. */
+      window.dataLayer = window.dataLayer || [];
+      window.dataLayer.push(payload);
+      log("conversão enviada", conversion.sendTo, payload);
+    } catch (error) { log("erro", error); /* O rastreamento nunca deve impedir a navegação. */ }
   }
 
-  document.addEventListener("click", (event) => {
+  function handleClick(event) {
     const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
     if (!link || link.hasAttribute("data-no-conversion")) return;
     const type = detectType(link);
     if (type) trackConversion(type, link);
-  }, true);
+  }
+
+  document.addEventListener("click", handleClick, true);
+  /* Clique com o botão do meio (abre em nova aba) não gera "click". */
+  document.addEventListener("auxclick", (event) => { if (event.button === 1) handleClick(event); }, true);
 })();
 
 /* Mostra o vídeo do hero somente depois que ele estiver pronto para reproduzir. */
