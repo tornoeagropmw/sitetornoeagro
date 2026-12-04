@@ -46,10 +46,10 @@
     } else if (choice === "reject") {
       statusEl.textContent = "Situação atual: você RECUSOU. As tags de medição e publicidade ficam desligadas quando você voltar ao site.";
     } else {
-      statusEl.textContent = "Situação atual: você ainda não escolheu. As tags permanecem desligadas até você aceitar.";
+      statusEl.textContent = "Situação atual: você ainda não escolheu. Medição e publicidade (Google Tag Manager e Google Ads) estão ATIVAS por padrão até você recusar.";
     }
     if (!storageWorks) {
-      statusEl.textContent += " Seu navegador está bloqueando o armazenamento local, então a escolha não pode ser salva. Por segurança, as tags ficam desligadas.";
+      statusEl.textContent += " Seu navegador está bloqueando o armazenamento local, então a escolha não pode ser salva e as tags continuam ativas no site.";
     }
   }
 
@@ -62,7 +62,7 @@
       if (!saved) {
         feedbackEl.textContent = "Não foi possível salvar sua escolha neste navegador.";
       } else if (choice === "accept") {
-        feedbackEl.textContent = "Escolha salva: as tags serão carregadas na próxima vez que você abrir o site.";
+        feedbackEl.textContent = "Escolha salva: medição e publicidade ativas no site.";
       } else {
         feedbackEl.textContent = "Escolha salva: cookies do Google apagados e tags desligadas ao voltar ao site.";
       }
